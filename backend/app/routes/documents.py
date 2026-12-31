@@ -3,6 +3,7 @@ from fastapi import APIRouter, UploadFile, File, HTTPException
 from pathlib import Path
 import shutil
 import uuid
+import traceback
 
 from app.services.document_processor import process_document
 from app.services.vector_store import (
@@ -19,7 +20,7 @@ UPLOAD_DIR.mkdir(exist_ok=True)
 @router.post("/upload")
 def upload_document(file: UploadFile = File(...)):
 
-    if not file.filename.lower().endswith(".pdf"):
+    if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(
             status_code=400,
             detail="Only PDF files are supported."
@@ -29,42 +30,63 @@ def upload_document(file: UploadFile = File(...)):
     file_path = UPLOAD_DIR / f"{document_id}.pdf"
 
     try:
-        # Save uploaded PDF
+        # Step 1: Save uploaded PDF
         with open(file_path, "wb") as buffer:
             shutil.copyfileobj(file.file, buffer)
 
-        # Extract and chunk the new PDF
+        print("\n========== DOCUMENT UPLOAD ==========")
+        print("File name:", file.filename)
+        print("Document ID:", document_id)
+
+        # Step 2: Extract and split PDF content
         chunks = process_document(str(file_path))
 
         if not chunks:
             raise ValueError("No readable content found in PDF.")
 
-        # Add document metadata
+        print("Total chunks:", len(chunks))
+
+        # Step 3: Add document metadata
         for chunk in chunks:
             chunk.metadata["document_id"] = document_id
             chunk.metadata["file_name"] = file.filename
 
-        # Clear previous indexed data
+        # Step 4: Create vector store
+        # NOTE: Current implementation clears the old store first.
         clear_vector_store()
 
-        # Index only the newly uploaded PDF
         vector_store = create_vector_store(chunks)
+
+        # Step 5: Return upload response
+        total_chunks = vector_store._collection.count()
+
+        print("Successfully indexed:", total_chunks)
+        print("=====================================\n")
 
         return {
             "success": True,
-            "message": "Previous document cleared. New PDF indexed successfully.",
+            "message": "PDF uploaded and indexed successfully.",
             "document_id": document_id,
             "file_name": file.filename,
-            "total_chunks": vector_store._collection.count()
+            "total_chunks": total_chunks
         }
 
     except Exception as error:
-        print("Upload error:", repr(error))
+
+        print("\n========== FULL UPLOAD ERROR ==========")
+        print("Error:", repr(error))
+        traceback.print_exc()
+        print("=======================================\n")
 
         raise HTTPException(
             status_code=500,
-            detail="Document processing or indexing failed."
+            detail=f"Document processing or indexing failed: {str(error)}"
         )
 
     finally:
         file.file.close()
+
+        # Remove temporary uploaded PDF after processing
+        if file_path.exists():
+            file_path.unlink()
+

@@ -12,7 +12,7 @@ COLLECTION_NAME = "documents"
 
 def clear_vector_store():
     """
-    Remove all previously indexed document data.
+    Remove previously indexed document data.
     """
 
     if DB_PATH.exists():
@@ -23,13 +23,20 @@ def clear_vector_store():
 
 def create_vector_store(chunks):
     """
-    Create a fresh vector database for the latest upload.
+    Create a vector database from document chunks.
     """
 
     if not chunks:
         raise ValueError("No document chunks available for indexing.")
 
+    print("\n========== VECTOR STORE ==========")
+    print("Initializing embedding model...")
+
     embeddings = get_embedding_model()
+
+    print("Embedding model initialized.")
+    print("Creating ChromaDB collection...")
+    print("Chunks to index:", len(chunks))
 
     vector_store = Chroma.from_documents(
         documents=chunks,
@@ -38,13 +45,19 @@ def create_vector_store(chunks):
         collection_name=COLLECTION_NAME
     )
 
-    print("Fresh document indexed successfully.")
-    print("Total indexed chunks:", vector_store._collection.count())
+    total_chunks = vector_store._collection.count()
+
+    print("Vector store created successfully.")
+    print("Total indexed chunks:", total_chunks)
+    print("==================================\n")
 
     return vector_store
 
 
 def get_vector_store():
+    """
+    Load the existing ChromaDB collection.
+    """
 
     if not DB_PATH.exists():
         raise ValueError("No document has been uploaded yet.")
