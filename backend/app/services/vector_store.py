@@ -1,69 +1,81 @@
-
+import os
 from pathlib import Path
-import shutil
 
 from langchain_chroma import Chroma
 from app.services.embedding_service import get_embedding_model
 
 
-DB_PATH = Path(__file__).resolve().parents[2] / "chroma_db"
+DEFAULT_DB_PATH = Path(__file__).resolve().parents[2] / "chroma_db"
+
+DB_PATH = Path(
+    os.getenv("CHROMA_DB_PATH", str(DEFAULT_DB_PATH))
+).expanduser()
+
 COLLECTION_NAME = "documents"
 
-
-def clear_vector_store():
-    """
-    Remove previously indexed document data.
-    """
-
-    if DB_PATH.exists():
-        shutil.rmtree(DB_PATH)
-
-    print("Previous ChromaDB data cleared.")
+# Keep the active collection pointer outside the ChromaDB directory.
+ACTIVE_COLLECTION_FILE = DB_PATH.parent / (
+    f"{DB_PATH.name}_active_collection.txt"
+)
 
 
-def create_vector_store(chunks):
-    """
-    Create a vector database from document chunks.
-    """
+def create_vector_store(chunks, collection_name):
+    """Create and populate a separate collection for a new document."""
 
     if not chunks:
         raise ValueError("No document chunks available for indexing.")
 
-    print("\n========== VECTOR STORE ==========")
-    print("Initializing embedding model...")
+    DB_PATH.mkdir(parents=True, exist_ok=True)
 
     embeddings = get_embedding_model()
-
-    print("Embedding model initialized.")
-    print("Creating ChromaDB collection...")
-    print("Chunks to index:", len(chunks))
 
     vector_store = Chroma.from_documents(
         documents=chunks,
         embedding=embeddings,
         persist_directory=str(DB_PATH),
-        collection_name=COLLECTION_NAME
+        collection_name=collection_name
     )
 
     total_chunks = vector_store._collection.count()
 
-    print("Vector store created successfully.")
-    print("Total indexed chunks:", total_chunks)
-    print("==================================\n")
+    print("Collection created:", collection_name)
+    print("Chunks indexed:", total_chunks)
 
     return vector_store
 
 
+def set_active_collection(collection_name):
+    """Switch to the new collection only after successful indexing."""
+
+    ACTIVE_COLLECTION_FILE.parent.mkdir(parents=True, exist_ok=True)
+
+    temp_file = ACTIVE_COLLECTION_FILE.with_suffix(".tmp")
+    temp_file.write_text(collection_name, encoding="utf-8")
+
+    # Atomic replacement of the active collection pointer.
+    os.replace(temp_file, ACTIVE_COLLECTION_FILE)
+
+    print("Active collection switched to:", collection_name)
+
+
 def get_vector_store():
-    """
-    Load the existing ChromaDB collection.
-    """
+    """Load the currently active document collection."""
+
+    if not ACTIVE_COLLECTION_FILE.exists():
+        raise ValueError("No document has been uploaded yet.")
+
+    collection_name = ACTIVE_COLLECTION_FILE.read_text(
+        encoding="utf-8"
+    ).strip()
+
+    if not collection_name:
+        raise ValueError("Active document collection is not configured.")
 
     if not DB_PATH.exists():
-        raise ValueError("No document has been uploaded yet.")
+        raise ValueError("Vector database does not exist.")
 
     return Chroma(
         persist_directory=str(DB_PATH),
         embedding_function=get_embedding_model(),
-        collection_name=COLLECTION_NAME
+        collection_name=collection_name
     )

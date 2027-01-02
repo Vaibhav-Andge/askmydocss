@@ -1,20 +1,26 @@
-
-from fastapi import APIRouter, UploadFile, File, HTTPException
-from pathlib import Path
+import os
 import shutil
 import uuid
 import traceback
+from pathlib import Path
+
+from fastapi import APIRouter, UploadFile, File, HTTPException
 
 from app.services.document_processor import process_document
 from app.services.vector_store import (
-    clear_vector_store,
-    create_vector_store
+    create_vector_store,
+    set_active_collection
 )
 
 router = APIRouter()
 
-UPLOAD_DIR = Path("uploads")
-UPLOAD_DIR.mkdir(exist_ok=True)
+DEFAULT_UPLOAD_DIR = Path(__file__).resolve().parents[2] / "uploads"
+
+UPLOAD_DIR = Path(
+    os.getenv("UPLOAD_DIR", str(DEFAULT_UPLOAD_DIR))
+).expanduser()
+
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 
 @router.post("/upload")
@@ -30,38 +36,38 @@ def upload_document(file: UploadFile = File(...)):
     file_path = UPLOAD_DIR / f"{document_id}.pdf"
 
     try:
-        # Step 1: Save uploaded PDF
         with open(file_path, "wb") as buffer:
             shutil.copyfileobj(file.file, buffer)
 
-        print("\n========== DOCUMENT UPLOAD ==========")
-        print("File name:", file.filename)
+        print("Processing PDF:", file.filename)
         print("Document ID:", document_id)
 
-        # Step 2: Extract and split PDF content
         chunks = process_document(str(file_path))
 
         if not chunks:
             raise ValueError("No readable content found in PDF.")
 
-        print("Total chunks:", len(chunks))
-
-        # Step 3: Add document metadata
         for chunk in chunks:
             chunk.metadata["document_id"] = document_id
             chunk.metadata["file_name"] = file.filename
 
-        # Step 4: Create vector store
-        # NOTE: Current implementation clears the old store first.
-        clear_vector_store()
+        # Create a separate collection for this PDF.
+        collection_name = f"doc_{document_id.replace('-', '')}"
 
-        vector_store = create_vector_store(chunks)
+        vector_store = create_vector_store(
+            chunks,
+            collection_name
+        )
 
-        # Step 5: Return upload response
         total_chunks = vector_store._collection.count()
 
-        print("Successfully indexed:", total_chunks)
-        print("=====================================\n")
+        if total_chunks != len(chunks):
+            raise ValueError(
+                "Indexed chunk count does not match expected chunk count."
+            )
+
+        # Switch active collection only after indexing succeeds.
+        set_active_collection(collection_name)
 
         return {
             "success": True,
@@ -72,21 +78,13 @@ def upload_document(file: UploadFile = File(...)):
         }
 
     except Exception as error:
-
-        print("\n========== FULL UPLOAD ERROR ==========")
-        print("Error:", repr(error))
+        print("Upload error:", repr(error))
         traceback.print_exc()
-        print("=======================================\n")
 
         raise HTTPException(
             status_code=500,
-            detail=f"Document processing or indexing failed: {str(error)}"
+            detail="Document processing or indexing failed."
         )
 
     finally:
         file.file.close()
-
-        # Remove temporary uploaded PDF after processing
-        if file_path.exists():
-            file_path.unlink()
-

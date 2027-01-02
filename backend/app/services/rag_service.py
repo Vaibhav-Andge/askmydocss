@@ -1,29 +1,12 @@
-
-from pathlib import Path
-
-from langchain_chroma import Chroma
 from langchain_openai import ChatOpenAI
 
-from app.services.embedding_service import get_embedding_model
-
-
-DB_PATH = str(
-    Path(__file__).resolve().parents[2] / "chroma_db"
-)
-
-COLLECTION_NAME = "documents"
+from app.services.vector_store import get_vector_store
 
 
 def ask_question(question: str):
 
-    # 1. Load the existing vector database
-    embeddings = get_embedding_model()
-
-    vector_store = Chroma(
-        persist_directory=DB_PATH,
-        embedding_function=embeddings,
-        collection_name=COLLECTION_NAME
-    )
+    # 1. Load the configured vector database
+    vector_store = get_vector_store()
 
     # 2. Check whether documents exist
     document_count = vector_store._collection.count()
@@ -50,7 +33,7 @@ def ask_question(question: str):
             "sources": []
         }
 
-    # 4. Build context from retrieved document content
+    # 4. Build context
     context_parts = []
 
     for index, doc in enumerate(retrieved_docs, start=1):
@@ -70,9 +53,7 @@ Content:
 
     context = "\n\n".join(context_parts)
 
-    print("Retrieved context length:", len(context))
-
-    # 5. Generate an actual answer using the LLM
+    # 5. Generate answer
     llm = ChatOpenAI(
         model="gpt-4.1-mini",
         temperature=0
@@ -89,8 +70,7 @@ Rules:
 3. If the answer is not available in the context, clearly state that.
 4. Explain the answer clearly and naturally.
 5. Include relevant details when available.
-6. If the question asks for an overview, summarize the main themes
-   and important information found in the retrieved content.
+6. If the question asks for an overview, summarize the main themes.
 7. Do not claim to have reviewed the entire document when only
    retrieved sections are available.
 
@@ -105,18 +85,16 @@ ANSWER:
 
     response = llm.invoke(prompt)
 
-    answer = response.content
-
-    # 6. Return actual generated answer and source metadata
-    sources = []
-
-    for doc in retrieved_docs:
-        sources.append({
+    # 6. Return answer and sources
+    sources = [
+        {
             "page": doc.metadata.get("page"),
             "source": doc.metadata.get("source")
-        })
+        }
+        for doc in retrieved_docs
+    ]
 
     return {
-        "answer": answer,
+        "answer": response.content,
         "sources": sources
     }
